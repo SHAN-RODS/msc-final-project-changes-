@@ -1,0 +1,84 @@
+import re
+
+EXIT_PREFIX = "Exit"
+
+EXIT_TOKEN = re.compile(rf"^\s*{EXIT_PREFIX}\s*0*(\d+)\b", re.IGNORECASE)
+
+
+def plan_order(exit_item):
+    position = exit_item.get("position")
+    if position and len(position) >= 2:
+        return (0, round(position[0], 2), round(position[1], 2), exit_item.get("id") or "")
+    return (1, 0.0, 0.0, exit_item.get("id") or "")
+
+
+def exit_names(exits):
+    return {e["id"]: f"{EXIT_PREFIX} {n}"
+            for n, e in enumerate(sorted(exits, key=plan_order), start=1)}
+
+
+def named(exit_id, names):
+    if exit_id is None:
+        return None
+    return names.get(exit_id, exit_id)
+
+
+def resolve_exit_ids(tokens, names):
+    by_name = {name.casefold(): exit_id for exit_id, name in names.items()}
+    resolved = []
+    for token in tokens or []:
+        if not isinstance(token, str):
+            continue
+        if token in names:                                  
+            resolved.append(token)
+            continue
+        hit = by_name.get(token.strip().casefold())
+        if hit is None:
+            match = EXIT_TOKEN.match(token)
+            if match:
+                hit = by_name.get(f"{EXIT_PREFIX} {int(match.group(1))}".casefold())
+        resolved.append(hit or token)
+    return resolved
+
+
+def name_exit_ids(value, names):
+    if isinstance(value, str):
+        for exit_id, name in sorted(names.items(), key=lambda kv: len(kv[0]), reverse=True):
+            value = re.sub(rf"(?i)\bexit\s+{re.escape(exit_id)}", name, value)
+            value = value.replace(exit_id, name)
+        return value
+    if isinstance(value, list):
+        return [name_exit_ids(v, names) for v in value]
+    if isinstance(value, dict):
+        return {k: name_exit_ids(v, names) for k, v in value.items()}
+    return value
+
+
+def conditions_ids(scenario, field):
+    conditions = scenario.get("conditions") or {}
+    ids = conditions.get(f"{field}_ifc_ids")
+    if ids is not None:
+        return list(ids)
+    return list(conditions.get(field) or [])
+
+
+def discounted_exit_ids(scenario):
+    return conditions_ids(scenario, "exits_discounted")
+
+
+def available_exit_ids(scenario):
+    return conditions_ids(scenario, "exits_available")
+
+
+def unknown_exit_references(obj):
+    names = exit_names(obj.get("exits", []))
+    known = set(names) | set(names.values())
+    unknown = []
+    for scn in obj.get("scenarios", []):
+        conditions = scn.get("conditions") or {}
+        referenced = list(conditions.get("exits_available") or []) + \
+                     list(conditions.get("exits_discounted") or [])
+        missing = sorted({t for t in referenced if isinstance(t, str) and t not in known})
+        if missing:
+            unknown.append({"scenario": scn.get("id"), "unknown_exits": missing})
+    return unknown
